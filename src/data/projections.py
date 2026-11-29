@@ -1,4 +1,5 @@
 import numpy as np
+import torch
 from PIL import Image
 from torch.utils.data import Dataset
 import torchvision.transforms as tv
@@ -39,7 +40,7 @@ class ProjectionImages:
 
 
 class ProjectionDataset(Dataset):
-    def __init__(self, projections, labels, training=False, plane_count=3):
+    def __init__(self, projections, labels, training=False, plane_count=3, augmentation=None):
         labels = np.asarray(labels)
 
         if labels.ndim != 1 or len(labels) == 0:
@@ -66,26 +67,49 @@ class ProjectionDataset(Dataset):
 
         self.projections, self.labels = projections, labels
 
-        operations = []
-        if training:
-            operations = [
-                tv.RandomAffine(
-                    degrees=(-7, 7),
-                    translate=(.08, .08),
-                    scale=(.92, 1.10),
-                    shear=(-7, 7),
-                    interpolation=tv.InterpolationMode.BICUBIC,
-                ),
-                tv.RandomHorizontalFlip(.5),
-            ]
+        self.training = training
+        self.augmentation = augmentation or {}
+        self.resize = tv.Resize((224, 224), antialias=True)
+        self.normalize = tv.Normalize([.485, .456, .406], [.229, .224, .225])
 
-        self.transforms = tv.Compose(
-            operations + [
-                tv.ToTensor(),
-                tv.Resize((224, 224)),
-                tv.Normalize([.485, .456, .406], [.229, .224, .225]),
-            ]
+        cfg = self.augmentation
+        self.affine = tv.RandomAffine(
+            degrees=cfg.get('degrees', 5),
+            translate=tuple(cfg.get('translate', [0.04, 0.04])),
+            scale=tuple(cfg.get('scale', [0.96, 1.04])),
+            shear=cfg.get('shear', 3),
+            interpolation=tv.InterpolationMode.BILINEAR,
         )
+        self.elastic = tv.ElasticTransform(
+            alpha=cfg.get('elastic_alpha', 8.0),
+            sigma=cfg.get('elastic_sigma', 5.0),
+            interpolation=tv.InterpolationMode.BILINEAR,
+        )
+        self.blur = tv.GaussianBlur(
+            kernel_size=3,
+            sigma=tuple(cfg.get('blur_sigma', [0.1, 0.5])),
+        )
+
+    def transform(self, image):
+        values = self.resize(tv.functional.pil_to_tensor(image).float() / 255.0)
+        if self.training:
+            cfg = self.augmentation
+            if torch.rand(()) < cfg.get('affine_probability', 0.5):
+                values = self.affine(values)
+            if torch.rand(()) < cfg.get('elastic_probability', 0.15):
+                values = self.elastic(values)
+            if torch.rand(()) < cfg.get('noise_probability', 0.2):
+                values = values + torch.randn_like(values) * cfg.get('noise_std', 0.02)
+            if torch.rand(()) < cfg.get('blur_probability', 0.15):
+                values = self.blur(values)
+            if torch.rand(()) < cfg.get('intensity_probability', 0.3):
+                brightness = float(torch.empty(()).uniform_(0.95, 1.05))
+                contrast = float(torch.empty(()).uniform_(0.95, 1.05))
+                gamma = float(torch.empty(()).uniform_(0.95, 1.05))
+                values = ((values - 0.5) * contrast + 0.5) * brightness
+                values = values.clamp(0, 1).pow(gamma)
+            values = values.clamp(0, 1)
+        return self.normalize(values)
 
     def __len__(self):
         return len(self.labels)
@@ -98,6 +122,6 @@ class ProjectionDataset(Dataset):
             else:
                 image = projection_image(plane[index])
 
-            inputs.append(self.transforms(image))
+            inputs.append(self.transform(image))
 
         return tuple(inputs), int(self.labels[index])

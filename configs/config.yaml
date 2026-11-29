@@ -4,30 +4,92 @@ defaults:
   - model: convnext_tiny
   - _self_
 
-mode: nested
+mode: holdout
+
+holdout:
+  class_weights: true
+  finetune_backbone: true
+  backbone_learning_rate: 0.000001
+  test_fraction: 0.2
+  fixed_patient_split: ${hydra:runtime.cwd}/logs/audit/remaining_raw_preprocess_20261122/fixed_669_patient_split.json
+  folds: 3
+  timeout_seconds: 28800
+  resume_study: false
+  epochs: 50
+  final_refit: false
+  learning_rate: 0.0003
+  head_hidden_dim: 256
+  backbone: dinov3_vits16
+  search:
+    - name: holdout.backbone
+      type: categorical
+      choices: [convnext_tiny, dinov3_vits16, radio_dino_small, radio_dino_tiny]
+    - name: preprocessing.kernel
+      type: categorical
+      choices: [linear, rbf, sigmoid, poly]
+    - name: experiment.params.num_queries
+      type: categorical
+      choices: [1, 2, 3, 4]
+    - name: experiment.params.attention_dim
+      type: categorical
+      choices: [576, 1152, 2304]
+    - name: experiment.params.attention_heads
+      type: categorical
+      choices: [4, 12, 24, 32]
+    - name: experiment.params.head_type
+      type: categorical
+      choices: [mlp, swiglu]
+    - name: holdout.head_hidden_dim
+      type: categorical
+      choices: [128, 256, 512]
+    - name: experiment.params.head_activation
+      type: categorical
+      choices: [relu, gelu, elu]
 
 data:
   manifest: null
 cv:
   folds: 4
   inner_folds: 3
-  batch_size: 8
-  epochs: 50
+  batch_size: 80
+  accumulation_steps: 2
+  max_grad_norm: null
+  epochs: 100
 loss:
-  gamma: 3
-  smoothing: 0.188
+  gamma: 0
+  smoothing: 0.0
 tuning:
   learning_rates: [0.0003]
 seed: 42
 device: cuda
 preprocessing:
-  shape: [91, 109, 91]
+  dtype: fp32
+  device: ${device}
+  batch_size: 1
+  scratch_directory: ${hydra:runtime.cwd}/logs/cache/prepared_volumes
+  shape: [112, 112, 112]
   ranks:
-    axial: [3, 91, 109]
-    frontal: [91, 3, 109]
-    sagital: [91, 109, 3]
+    axial: [3, 112, 112]
+    frontal: [112, 3, 112]
+    sagital: [112, 112, 3]
   max_iter: 15
-  augment: false
+  kernel: linear
+  degree: 2
+  augment: true
+  augmentation:
+    affine_probability: 0.5
+    degrees: 5
+    translate: [0.04, 0.04]
+    scale: [0.96, 1.04]
+    shear: 3
+    elastic_probability: 0.15
+    elastic_alpha: 8.0
+    elastic_sigma: 5.0
+    noise_probability: 0.2
+    noise_std: 0.02
+    blur_probability: 0.15
+    blur_sigma: [0.1, 0.5]
+    intensity_probability: 0.3
   cache:
     enabled: true
     format: png

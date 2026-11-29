@@ -19,7 +19,7 @@ def implementation_fingerprint(projector_source):
     source_root = Path(__file__).resolve().parents[1]
     paths = [
         source_root / 'preprocessing' / name
-        for name in ['mpca.py', 'fold.py', 'cache.py']
+        for name in ['mpca.py', 'mpca_torch.py', 'volumes.py', 'fold.py', 'cache.py']
     ]
 
     return {
@@ -28,7 +28,7 @@ def implementation_fingerprint(projector_source):
         'source_sha256': {path.name: file_checksum(path) for path in paths},
         'packages': {
             name: importlib.metadata.version(name)
-            for name in ['numpy', 'scipy', 'scikit-image', 'nibabel', 'Pillow']
+            for name in ['numpy', 'torch', 'nibabel', 'Pillow']
         },
     }
 
@@ -123,6 +123,7 @@ def read_entry(directory, signature, mmap):
                 raise ValueError(f'Cache checksum mismatch: {relative}')
 
         projections = []
+        spatial_shape = tuple(signature['ranks'][axis] for axis in signature['transpose'])
 
         for partition in ['train', 'held_out']:
             descriptor = metadata['projections'][partition]
@@ -131,7 +132,7 @@ def read_entry(directory, signature, mmap):
             if (
                 list(projection.shape) != descriptor['shape']
                 or len(projection.shape) != 4
-                or projection.shape[-1] != 3
+                or tuple(projection.shape[1:]) != spatial_shape
                 or len(projection) != len(signature[partition])
             ):
                 raise ValueError(f'Cache array layout mismatch: {partition}')

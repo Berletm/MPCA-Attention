@@ -19,10 +19,18 @@ def main(cfg: DictConfig) -> None:
     from src.experiments.tracking import tracked_run
     from src.experiments.nested import run_nested, run_prepare
     from src.experiments.smoke import run_smoke
+    from src.experiments.holdout import run_holdout
+    from src.experiments.memorize import run_memorize
+    from src.experiments.fold_check import run_fold_check
+    from src.experiments.diagnostics import run_diagnostics
 
     with tracked_run(cfg, project=PROJECT_ROOT):
         runners = {
             'nested': run_nested,
+            'holdout': run_holdout,
+            'memorize': run_memorize,
+            'fold_check': run_fold_check,
+            'diagnostics': run_diagnostics,
             'smoke': run_smoke,
             'prepare': run_prepare,
         }

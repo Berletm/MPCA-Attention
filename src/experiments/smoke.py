@@ -92,6 +92,7 @@ def run_smoke(cfg, output):
         train_x,
         labels,
         training=cfg.preprocessing.augment,
+        augmentation=cfg.preprocessing.get('augmentation'),
         plane_count=plane_count,
     )
 
@@ -127,8 +128,8 @@ def run_smoke(cfg, output):
 
     metrics = {
         'training_scans': len(records),
-        'optimization_steps': len(history),
-        'mean_training_loss': float(np.mean([row['loss'] for row in history])),
+        'optimization_steps': sum(row['optimizer_steps'] for row in history),
+        'mean_training_loss': float(np.mean([row['train_loss'] for row in history])),
         'duration_seconds': time.perf_counter() - started,
     }
     if cfg.get('device', 'cpu').startswith('cuda'):
@@ -138,8 +139,14 @@ def run_smoke(cfg, output):
     (output / 'metrics.json').write_text(json.dumps(metrics, indent=2))
 
     for step, row in enumerate(history):
-        mlflow.log_metric('training_loss', row['loss'], step=step)
+        mlflow.log_metric('training_loss', row['train_loss'], step=step)
+        mlflow.log_metric('gradient_norm', row['gradient_norm'], step=step)
+        mlflow.log_metric('gradient_norm_max', row['gradient_norm_max'], step=step)
         mlflow.log_metric('head_gradient_norm', row['head_gradient_norm'], step=step)
+
+        for key, value in row.items():
+            if key.startswith('lr_group_'):
+                mlflow.log_metric(key, value, step=step)
 
     mlflow.log_artifact(str(output / 'training_history.json'))
     mlflow.log_artifact(str(output / 'smoke_protocol.json'))

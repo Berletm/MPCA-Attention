@@ -1,9 +1,11 @@
+from contextlib import ExitStack
 import csv
 import gc
 import hashlib
 import inspect
 import json
 import shutil
+import tempfile
 from pathlib import Path
 
 import mlflow
@@ -18,6 +20,7 @@ from src.evaluation.protocol import (
     patient_bootstrap_interval,
 )
 from src.preprocessing.fold import FoldMPCA
+from src.preprocessing.volumes import PreparedVolumes
 from src.preprocessing.cache import (
     cached_projections,
     implementation_fingerprint,
@@ -98,20 +101,20 @@ def project(train, other, records, root, cfg, directory):
         raise ValueError('Training and held-out projection IDs overlap')
 
     def volumes(indices):
-        result = []
-
         for index in indices:
             image = nib.load(root / records[index]['relative_path'])
 
             if nib.aff2axcodes(image.affine) != ('L', 'A', 'S'):
                 raise ValueError('All source MRI must have validated LAS orientation')
 
-            result.append(image.get_fdata())
-
-        return result
+            yield image.get_fdata(dtype=np.float32 if dtype in {'fp32', 'float32'} else np.float64)
 
     settings = cfg.preprocessing.get('cache', {})
     use_cache = settings.get('enabled', False)
+    dtype = cfg.preprocessing.get('dtype', 'fp64')
+    device = cfg.preprocessing.get('device', 'cpu')
+    batch_size = int(cfg.preprocessing.get('batch_size', 1))
+    scratch = cfg.preprocessing.get('scratch_directory')
     training = held_out = None
     outputs = [], []
     cache_records = []
@@ -124,98 +127,118 @@ def project(train, other, records, root, cfg, directory):
             'held_out': source_identities(other, records, root),
         }
 
-    for plane, compressed_axis, transpose in projection_layout(cfg):
-        if 'ranks' in cfg.preprocessing:
-            ranks = list(cfg.preprocessing.ranks[plane])
-        else:
-            ranks = list(cfg.preprocessing.shape)
-            ranks[compressed_axis] = 3
-
-        def build(pipeline_directory):
-            nonlocal training, held_out
-
-            if training is None:
-                training = volumes(train)
-                held_out = volumes(other)
-
-            pipeline = FoldMPCA(
-                cfg.preprocessing.shape,
-                ranks,
-                plane,
-                cfg.preprocessing.max_iter,
-            )
-            pipeline.fit(training, training_ids)
-            pipeline.save(pipeline_directory)
-
-            if use_cache and settings.get('format', 'png') == 'png':
-                def images(values):
-                    for volume in values:
-                        projection = pipeline.transform([volume])[0]
-                        yield np.transpose(projection, transpose)
-
-                return images(training), images(held_out)
-
-            train_projection = np.transpose(
-                pipeline.transform(training),
-                (0,) + tuple(axis + 1 for axis in transpose),
-            )
-
-            if held_out:
-                held_out_projection = np.transpose(
-                    pipeline.transform(held_out),
-                    (0,) + tuple(axis + 1 for axis in transpose),
-                )
+    with ExitStack() as resources:
+        for plane, compressed_axis, transpose in projection_layout(cfg):
+            if 'ranks' in cfg.preprocessing:
+                ranks = list(cfg.preprocessing.ranks[plane])
             else:
-                held_out_projection = np.empty(
-                    (0, *train_projection.shape[1:]), dtype=train_projection.dtype,
-                )
+                ranks = list(cfg.preprocessing.shape)
+                ranks[compressed_axis] = 3
 
-            return train_projection, held_out_projection
+            def build(pipeline_directory):
+                nonlocal training, held_out
 
-        if use_cache:
-            signature = {
-                'format_version': 2,
-                'output_format': settings.get('format', 'png'),
-                **identities,
-                'shape': list(cfg.preprocessing.shape),
-                'ranks': ranks,
-                'max_iter': int(cfg.preprocessing.max_iter),
-                'plane': plane,
-                'transpose': list(transpose),
-                'implementation': implementation,
-            }
-            arrays, entry, key, hit = cached_projections(
-                settings.directory,
-                signature,
-                build,
-                mmap=settings.get('mmap', True),
-                require_hit=settings.get('require_hit', False),
-            )
-            directory.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(entry / 'pipeline', directory / plane)
-            cache_records.append({
-                'plane': plane,
-                'key': key,
-                'hit': hit,
-                'entry': str(entry),
-                'format': signature['output_format'],
-                'projections': {
-                    partition: str(
-                        entry / partition
-                        if signature['output_format'] == 'png'
-                        else entry / f'{partition}.npy'
+                if training is None:
+                    if scratch is not None:
+                        Path(scratch).mkdir(parents=True, exist_ok=True)
+
+                    temporary = resources.enter_context(tempfile.TemporaryDirectory(
+                        prefix='mpca-volumes-', dir=scratch,
+                    ))
+                    training = PreparedVolumes(
+                        volumes(train), len(train), cfg.preprocessing.shape,
+                        Path(temporary) / 'train', dtype, device,
                     )
-                    for partition in ['train', 'held_out']
-                },
-                'signature': signature,
-            })
-        else:
-            arrays = build(directory / plane)
 
-        outputs[0].append(arrays[0])
+                    if len(other):
+                        held_out = PreparedVolumes(
+                            volumes(other), len(other), cfg.preprocessing.shape,
+                            Path(temporary) / 'held_out', dtype, device,
+                        )
 
-        if len(other):
-            outputs[1].append(arrays[1])
+                pipeline = FoldMPCA(
+                    cfg.preprocessing.shape,
+                    ranks,
+                    plane,
+                    cfg.preprocessing.max_iter,
+                    dtype=dtype,
+                    device=device,
+                    batch_size=batch_size,
+                    kernel=cfg.preprocessing.get('kernel', 'linear'),
+                    degree=cfg.preprocessing.get('degree', 2),
+                )
+                pipeline.fit(training, training_ids)
+                pipeline.save(pipeline_directory)
+
+                def images(prepared):
+                    if prepared is not None:
+                        for batch in pipeline.transform_prepared(prepared):
+                            for projection in batch:
+                                yield np.transpose(projection, transpose)
+
+                if use_cache and settings.get('format', 'png') == 'png':
+                    return images(training), images(held_out)
+
+                train_projection = np.stack(list(images(training)))
+                held_out_projection = (
+                    np.stack(list(images(held_out))) if held_out is not None
+                    else np.empty((0, *train_projection.shape[1:]), dtype=train_projection.dtype)
+                )
+                return train_projection, held_out_projection
+
+            if use_cache:
+                signature = {
+                    'format_version': 5,
+                    'backend': 'torch',
+                    'ranks_policy': 'strict',
+                    'interpolation': 'trilinear',
+                    'align_corners': False,
+                    'dtype': dtype,
+                    'device': str(device),
+                    'batch_size': batch_size,
+                    'output_format': settings.get('format', 'png'),
+                    **identities,
+                    'shape': list(cfg.preprocessing.shape),
+                    'ranks': ranks,
+                    'max_iter': int(cfg.preprocessing.max_iter),
+                    'kernel': cfg.preprocessing.get('kernel', 'linear'),
+                    'degree': int(cfg.preprocessing.get('degree', 2)),
+                    'plane': plane,
+                    'transpose': list(transpose),
+                    'implementation': implementation,
+                }
+                arrays, entry, key, hit = cached_projections(
+                    settings.directory,
+                    signature,
+                    build,
+                    mmap=settings.get('mmap', True),
+                    require_hit=settings.get('require_hit', False),
+                )
+                directory.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(entry / 'pipeline', directory / plane)
+                cache_records.append({
+                    'plane': plane,
+                    'key': key,
+                    'hit': hit,
+                    'entry': str(entry),
+                    'format': signature['output_format'],
+                    'projections': {
+                        partition: str(
+                            entry / partition
+                            if signature['output_format'] == 'png'
+                            else entry / f'{partition}.npy'
+                        )
+                        for partition in ['train', 'held_out']
+                    },
+                    'signature': signature,
+                })
+            else:
+                arrays = build(directory / plane)
+
+            outputs[0].append(arrays[0])
+
+            if len(other):
+                outputs[1].append(arrays[1])
 
     if use_cache:
         with (directory / 'cache.json').open('x') as stream:
@@ -352,11 +375,20 @@ def run_nested(cfg, output):
                 fold_dir / f'inner_{inner_index}',
             )
 
-            train_ds = ProjectionDataset(train_x, labels[train], cfg.preprocessing.augment, plane_count=plane_count)
+            train_ds = ProjectionDataset(train_x, labels[train], cfg.preprocessing.augment, plane_count=plane_count, augmentation=cfg.preprocessing.get('augmentation'))
             valid_ds = ProjectionDataset(valid_x, labels[valid], plane_count=plane_count)
 
             for lr in learning_rates:
-                model, score, epoch = fit(train_ds, valid_ds, params, cfg, cfg.cv.epochs, lr, 6)
+                model, score, epoch = fit(
+                    train_ds,
+                    valid_ds,
+                    params,
+                    cfg,
+                    cfg.cv.epochs,
+                    lr,
+                    6,
+                    log_context=f'outer_{fold_index}/inner_{inner_index}/lr_{lr:g}',
+                )
 
                 scores[lr].append(score)
                 selected_epochs[lr].append(epoch)
@@ -381,12 +413,21 @@ def run_nested(cfg, output):
         )
 
         train_ds = ProjectionDataset(
-            train_x, labels[fold['train']], cfg.preprocessing.augment, plane_count=plane_count,
+            train_x, labels[fold['train']], cfg.preprocessing.augment, plane_count=plane_count, augmentation=cfg.preprocessing.get('augmentation'),
         )
         test_ds = ProjectionDataset(test_x, labels[fold['test']], plane_count=plane_count)
 
         # Outer refit uses a fixed epoch budget selected inside the training partition.
-        model, _, _ = fit(train_ds, None, params, cfg, epochs, selected_lr, 6)
+        model, _, _ = fit(
+            train_ds,
+            None,
+            params,
+            cfg,
+            epochs,
+            selected_lr,
+            6,
+            log_context=f'outer_{fold_index}/refit',
+        )
         predicted, probabilities = predict(model, test_ds, cfg)
 
         torch.save(model.state_dict(), fold_dir / 'classifier.pt')

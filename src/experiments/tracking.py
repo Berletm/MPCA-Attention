@@ -88,6 +88,10 @@ def tracked_run(cfg, project=None):
         mlflow.log_params(flatten(OmegaConf.to_container(cfg, resolve=True)))
         protocol = {
             'smoke': 'engineering_train_only',
+            'memorize': 'training_subset_memorization_no_generalization',
+            'fold_check': 'single_cv_fold_exploratory',
+            'diagnostics': 'development_fold_diagnostics',
+            'holdout': 'patient_holdout_optuna_group_cv',
             'prepare': 'train_only_fold_preprocessing_no_classifier',
         }.get(cfg.get('mode'), 'raw_mri_patient_grouped_epoch_selection')
         mlflow.set_tag('protocol', protocol)

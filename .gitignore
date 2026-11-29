@@ -557,9 +557,12 @@ AGENTS.md
 .agents
 
 /report/*
-!/report/preprint.tex
-!/report/preprint.pdf
-!/report/kioj6.cls
+!/report/preprint/
+/report/preprint/*
+!/report/preprint/preprint.tex
+!/report/preprint/preprint.pdf
+!/report/preprint/kioj6.cls
+/report/article/
 
 # Local experiment artifacts and private manifests
 /logs/

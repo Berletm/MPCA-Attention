@@ -14,7 +14,8 @@ class FocalLoss(torch.nn.Module):
         p = torch.nn.functional.softmax(inputs, dim=1)
         p_t = p.gather(1, targets.unsqueeze(1)).squeeze(1)
 
-        focal_weight = (1 - p_t) ** self.gamma
+        base = (1 - p_t).clamp_min(torch.finfo(p_t.dtype).tiny)
+        focal_weight = base ** self.gamma
         ce = torch.nn.functional.cross_entropy(
             inputs,
             targets,

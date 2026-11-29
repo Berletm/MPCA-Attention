@@ -4,6 +4,11 @@ params:
   base_model: ${model}
   num_classes: 6
   hidden_dim: 512
+  head_hidden_dims: [512]
+  head_type: mlp
+  head_activation: relu
+  head_dropout: 0.3
+  head_batch_norm: false
   attention_dim: 576
   attention_heads: 24
-  aggregation: mean
+  num_queries: 4

@@ -1,0 +1,5 @@
+root: ${oc.env:MRI_PREPROCESSING_ROOT,null}
+sources:
+  control: {label: 0, enabled: true}
+  autism: {label: 1, enabled: true}
+  adhd: {label: 2, enabled: true}

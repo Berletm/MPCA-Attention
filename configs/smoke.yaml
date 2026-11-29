@@ -7,12 +7,8 @@ device: cpu
 cv:
   epochs: 1
   batch_size: 2
+  accumulation_steps: 1
 preprocessing:
-  shape: [24, 24, 24]
-  ranks:
-    axial: [3, 24, 24]
-    frontal: [24, 3, 24]
-    sagital: [24, 24, 3]
   max_iter: 2
   augment: false
 smoke:
