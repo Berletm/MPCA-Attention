@@ -29,7 +29,12 @@ def flatten(value, prefix=''):
 
 @contextmanager
 def tracked_run(cfg, project=None):
-    project = Path(project) if project is not None else Path(HydraConfig.get().runtime.cwd)
+    project = (
+        Path(project)
+
+        if project is not None
+        else Path(HydraConfig.get().runtime.cwd)
+    )
     output = Path(HydraConfig.get().runtime.output_dir).resolve()
     output.mkdir(parents=True, exist_ok=True)
 
@@ -42,6 +47,7 @@ def tracked_run(cfg, project=None):
     mlflow.set_tracking_uri(f'sqlite:///{root / "mlflow.db"}')
 
     name = cfg.tracking.experiment
+
     if mlflow.get_experiment_by_name(name) is None:
         mlflow.create_experiment(
             name,
@@ -72,11 +78,15 @@ def tracked_run(cfg, project=None):
         'git_commit': commit.stdout.strip() if commit.returncode == 0 else None,
         'git_dirty': bool(status.stdout.strip()) if status.returncode == 0 else None,
         'source_sha256': {
-            str(path.relative_to(project)): hashlib.sha256(path.read_bytes()).hexdigest()
+            str(path.relative_to(project)): hashlib.sha256(
+                path.read_bytes()
+            ).hexdigest()
+
             for path in sorted(source_files + config_files)
         },
         'packages': {
             name: importlib.metadata.version(name)
+
             for name in ['torch', 'torchvision', 'numpy', 'hydra-core', 'mlflow']
         },
     }
@@ -87,12 +97,8 @@ def tracked_run(cfg, project=None):
 
         mlflow.log_params(flatten(OmegaConf.to_container(cfg, resolve=True)))
         protocol = {
-            'smoke': 'engineering_train_only',
-            'memorize': 'training_subset_memorization_no_generalization',
-            'fold_check': 'single_cv_fold_exploratory',
             'diagnostics': 'development_fold_diagnostics',
             'holdout': 'patient_holdout_optuna_group_cv',
-            'prepare': 'train_only_fold_preprocessing_no_classifier',
         }.get(cfg.get('mode'), 'raw_mri_patient_grouped_epoch_selection')
         mlflow.set_tag('protocol', protocol)
 
@@ -111,6 +117,7 @@ def tracked_run(cfg, project=None):
             yield run
 
             results = output / 'metrics.json'
+
             if results.exists():
                 values = json.loads(results.read_text())
 

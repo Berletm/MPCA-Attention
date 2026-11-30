@@ -1,6 +1,6 @@
 defaults:
-  - experiment: attention_cat
-  - dataset: mri
+  - experiment: article_final
+  - dataset: article_341
   - model: convnext_tiny
   - _self_
 
@@ -11,61 +11,64 @@ holdout:
   finetune_backbone: true
   backbone_learning_rate: 0.000001
   test_fraction: 0.2
-  fixed_patient_split: ${hydra:runtime.cwd}/logs/audit/remaining_raw_preprocess_20261122/fixed_669_patient_split.json
+  fixed_patient_split: null
+  split_seed: 42
+  optuna_seed: 42
   folds: 3
-  timeout_seconds: 28800
+  max_trials: 100
+  prune_trials: false
+  timeout_seconds: 3600
   resume_study: false
-  epochs: 50
-  final_refit: false
+  trial_epochs: 50
+  trial_early_stopping_patience: 3
+  final_epochs: 100
+  final_refit: true
+  selection_metric: macro_f1
   learning_rate: 0.0003
-  head_hidden_dim: 256
-  backbone: dinov3_vits16
+  backbone: convnext_tiny
   search:
     - name: holdout.backbone
       type: categorical
-      choices: [convnext_tiny, dinov3_vits16, radio_dino_small, radio_dino_tiny]
-    - name: preprocessing.kernel
+      choices: [resnet18, resnet34, convnext_tiny, convnext_small]
+    - name: experiment.params.hidden_dim
       type: categorical
-      choices: [linear, rbf, sigmoid, poly]
-    - name: experiment.params.num_queries
-      type: categorical
-      choices: [1, 2, 3, 4]
+      choices: [64, 128, 256, 512, 1024]
     - name: experiment.params.attention_dim
       type: categorical
-      choices: [576, 1152, 2304]
+      choices: [64, 128, 256, 512, 1024]
     - name: experiment.params.attention_heads
       type: categorical
-      choices: [4, 12, 24, 32]
-    - name: experiment.params.head_type
-      type: categorical
-      choices: [mlp, swiglu]
-    - name: holdout.head_hidden_dim
-      type: categorical
-      choices: [128, 256, 512]
-    - name: experiment.params.head_activation
-      type: categorical
-      choices: [relu, gelu, elu]
+      choices: [4, 8, 16, 32]
+    - name: holdout.learning_rate
+      type: float
+      low: 0.00001
+      high: 0.008
+      log: true
+    - name: loss.gamma
+      type: int
+      low: 0
+      high: 5
+    - name: loss.smoothing
+      type: float
+      low: 0.01
+      high: 0.3
+      log: true
 
 data:
-  manifest: null
+  manifest: ${oc.env:MRI_DATASET_MANIFEST,null}
 cv:
-  folds: 4
-  inner_folds: 3
-  batch_size: 80
-  accumulation_steps: 2
+  batch_size: 8
+  accumulation_steps: 1
   max_grad_norm: null
-  epochs: 100
 loss:
-  gamma: 0
-  smoothing: 0.0
-tuning:
-  learning_rates: [0.0003]
-seed: 42
+  gamma: 3
+  smoothing: 0.188
+seed: 0
 device: cuda
 preprocessing:
   dtype: fp32
   device: ${device}
-  batch_size: 1
+  batch_size: 8
   scratch_directory: ${hydra:runtime.cwd}/logs/cache/prepared_volumes
   shape: [112, 112, 112]
   ranks:
@@ -73,33 +76,39 @@ preprocessing:
     frontal: [112, 3, 112]
     sagital: [112, 112, 3]
   max_iter: 15
-  kernel: linear
-  degree: 2
   augment: true
   augmentation:
-    affine_probability: 0.5
-    degrees: 5
-    translate: [0.04, 0.04]
-    scale: [0.96, 1.04]
-    shear: 3
-    elastic_probability: 0.15
-    elastic_alpha: 8.0
-    elastic_sigma: 5.0
-    noise_probability: 0.2
-    noise_std: 0.02
-    blur_probability: 0.15
-    blur_sigma: [0.1, 0.5]
-    intensity_probability: 0.3
+    affine_probability: 1.0
+    degrees: 7
+    translate: [0.08, 0.08]
+    scale: [0.92, 1.1]
+    shear: 7
+    interpolation: bicubic
+    resize_interpolation: bicubic
+    elastic_probability: 1.0
+    elastic_alpha: 120.0
+    elastic_sigma: 8.0
+    horizontal_flip_probability: 0.5
+    vertical_flip_probability: 0.15
+    color_jitter_probability: 0.45
+    color_jitter_brightness: [0.7, 1.4]
+    color_jitter_contrast: [0.75, 1.35]
+    noise_probability: 0.25
+    noise_std: 0.015
+    blur_probability: 0.2
+    blur_sigma: [0.4, 1.4]
+    intensity_probability: 0.0
+    resize_after_augmentation: true
   cache:
     enabled: true
     format: png
     directory: ${hydra:runtime.cwd}/logs/cache/projections
     mmap: true
     require_hit: false
-uncertainty:
-  bootstrap_samples: 2000
 tracking:
-  experiment: mpca-patient-grouped
+  experiment: mpca-attention-article-341
+optimizer:
+  weight_decay: 0.0001
 hydra:
   job:
     chdir: false

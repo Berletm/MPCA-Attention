@@ -45,7 +45,11 @@ class PreparedVolumes:
             raise FileExistsError(self.path)
 
         numpy_dtype = np.float32 if self.dtype == torch.float32 else np.float64
-        required_bytes = count * int(np.prod(self.shape)) * np.dtype(numpy_dtype).itemsize
+        required_bytes = (
+            count
+            * int(np.prod(self.shape))
+            * np.dtype(numpy_dtype).itemsize
+        )
 
         if shutil.disk_usage(self.path.parent).free < required_bytes + 256 * 1024 ** 2:
             raise OSError('Insufficient scratch disk space for prepared MRI volumes')

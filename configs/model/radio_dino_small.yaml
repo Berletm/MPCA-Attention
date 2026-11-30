@@ -1,7 +1,0 @@
-name: radio_dino_small
-network:
-  _target_: src.models.backbones.load_radio_dino
-  variant: small
-  checkpoint_path: ${hydra:runtime.cwd}/models/pretrained/radio_dino/RadioDINO_small.pth
-classifier: head
-trainable_layers: []

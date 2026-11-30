@@ -19,15 +19,23 @@ def implementation_fingerprint(projector_source):
     source_root = Path(__file__).resolve().parents[1]
     paths = [
         source_root / 'preprocessing' / name
-        for name in ['mpca.py', 'mpca_torch.py', 'volumes.py', 'fold.py', 'cache.py']
-    ]
+
+        for name in ['mpca_torch.py', 'volumes.py', 'fold.py', 'cache.py']
+    ] + [source_root / 'data' / 'projections.py']
 
     return {
-        'projection_source_sha256': hashlib.sha256(projector_source.encode()).hexdigest(),
-        'rgb_export_source_sha256': hashlib.sha256(inspect.getsource(projection_image).encode()).hexdigest(),
-        'source_sha256': {path.name: file_checksum(path) for path in paths},
+        'projection_source_sha256': hashlib.sha256(
+            projector_source.encode()
+        ).hexdigest(),
+        'rgb_export_source_sha256': hashlib.sha256(
+            inspect.getsource(projection_image).encode()
+        ).hexdigest(),
+        'source_sha256': {
+            path.name: file_checksum(path) for path in paths
+        },
         'packages': {
             name: importlib.metadata.version(name)
+
             for name in ['numpy', 'torch', 'nibabel', 'Pillow']
         },
     }
@@ -41,6 +49,7 @@ def source_identities(indices, records, root):
         checksum = record.get('sha256')
 
         # Main runners verify recorded hashes before preparing any splits.
+
         if not checksum:
             checksum = file_checksum(root / record['relative_path'])
 
@@ -81,17 +90,31 @@ def write_projection(directory, partition, values, output_format, empty_shape=No
 
         image_shape = empty_shape
 
-    return {'shape': [len(paths), *image_shape], 'dtype': np.dtype(np.uint8).str, 'paths': paths}
+    return {
+        'shape': [len(paths), *image_shape],
+        'dtype': np.dtype(np.uint8).str,
+        'paths': paths,
+    }
 
 
 def read_projection(directory, partition, signature, descriptor, mmap):
     if signature['output_format'] == 'png':
-        expected = [f'{partition}/{index:06d}.png' for index in range(len(signature[partition]))]
+        expected = [
+            f'{partition}/{index:06d}.png'
 
-        if descriptor['paths'] != expected or descriptor['dtype'] != np.dtype(np.uint8).str:
+            for index in range(len(signature[partition]))
+        ]
+
+        if (
+            descriptor['paths'] != expected
+            or descriptor['dtype'] != np.dtype(np.uint8).str
+        ):
             raise ValueError('Cache PNG order or pixel dtype changed')
 
-        return ProjectionImages([directory / path for path in expected], descriptor['shape'])
+        return ProjectionImages(
+            [directory / path for path in expected],
+            descriptor['shape'],
+        )
 
     return np.load(
         directory / f'{partition}.npy',
@@ -104,12 +127,16 @@ def read_entry(directory, signature, mmap):
     try:
         metadata = json.loads((directory / 'entry.json').read_text())
 
-        if metadata['signature'] != signature or metadata['key'] != cache_key(signature):
+        if (
+            metadata['signature'] != signature
+            or metadata['key'] != cache_key(signature)
+        ):
             raise ValueError('Cache signature does not match the requested split')
 
         files = metadata['files']
         actual_files = {
             path.relative_to(directory).as_posix()
+
             for path in directory.rglob('*') if path.is_file()
         }
 
@@ -119,15 +146,22 @@ def read_entry(directory, signature, mmap):
         for relative, checksum in files.items():
             path = (directory / relative).resolve()
 
-            if not path.is_relative_to(directory.resolve()) or file_checksum(path) != checksum:
+            if (
+                not path.is_relative_to(directory.resolve())
+                or file_checksum(path) != checksum
+            ):
                 raise ValueError(f'Cache checksum mismatch: {relative}')
 
         projections = []
-        spatial_shape = tuple(signature['ranks'][axis] for axis in signature['transpose'])
+        spatial_shape = tuple(
+            signature['ranks'][axis] for axis in signature['transpose']
+        )
 
         for partition in ['train', 'held_out']:
             descriptor = metadata['projections'][partition]
-            projection = read_projection(directory, partition, signature, descriptor, mmap)
+            projection = read_projection(
+                directory, partition, signature, descriptor, mmap,
+            )
 
             if (
                 list(projection.shape) != descriptor['shape']
@@ -137,7 +171,10 @@ def read_entry(directory, signature, mmap):
             ):
                 raise ValueError(f'Cache array layout mismatch: {partition}')
 
-            if isinstance(projection, np.ndarray) and projection.dtype.str != descriptor['dtype']:
+            if (
+                isinstance(projection, np.ndarray)
+                and projection.dtype.str != descriptor['dtype']
+            ):
                 raise ValueError(f'Cache array dtype mismatch: {partition}')
 
             projections.append(projection)
@@ -145,7 +182,9 @@ def read_entry(directory, signature, mmap):
         fitted = json.loads((directory / 'pipeline' / 'metadata.json').read_text())
 
         if fitted['train_ids'] != [row['sample_id'] for row in signature['train']]:
-            raise ValueError('Cached pipeline was not fitted on the requested training IDs')
+            raise ValueError(
+                'Cached pipeline was not fitted on the requested training IDs'
+            )
 
         return projections
 
@@ -176,9 +215,17 @@ def cached_projections(root, signature, build, mmap=True, require_hit=False):
         descriptors = {}
 
         for partition, values in zip(['train', 'held_out'], partitions):
-            empty_shape = descriptors['train']['shape'][1:] if 'train' in descriptors else None
+            empty_shape = (
+                descriptors['train']['shape'][1:]
+
+                if 'train' in descriptors else None
+            )
             descriptors[partition] = write_projection(
-                staging, partition, values, signature['output_format'], empty_shape=empty_shape,
+                staging,
+                partition,
+                values,
+                signature['output_format'],
+                empty_shape=empty_shape,
             )
 
         del partitions
@@ -189,6 +236,7 @@ def cached_projections(root, signature, build, mmap=True, require_hit=False):
             'projections': descriptors,
             'files': {
                 path.relative_to(staging).as_posix(): file_checksum(path)
+
                 for path in sorted(staging.rglob('*')) if path.is_file()
             },
         }
@@ -198,8 +246,11 @@ def cached_projections(root, signature, build, mmap=True, require_hit=False):
 
     except BaseException as error:
         # Keep incomplete builds separately for inspection; never publish them as hits.
+
         if staging.exists():
-            (staging / 'failure.json').write_text(json.dumps({'error': repr(error)}, indent=2))
+            (staging / 'failure.json').write_text(
+                json.dumps({'error': repr(error)}, indent=2)
+            )
         raise
 
     return read_entry(directory, signature, mmap), directory, key, False

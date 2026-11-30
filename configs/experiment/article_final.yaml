@@ -1,0 +1,9 @@
+model: MultiBranchAttention
+dataset: multi
+params:
+  base_model: ${model}
+  num_classes: 5
+  hidden_dim: 512
+  attention_dim: 128
+  attention_heads: 32
+  aggregation: cat

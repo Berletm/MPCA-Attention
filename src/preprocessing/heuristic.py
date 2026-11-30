@@ -34,6 +34,7 @@ class HeuristicSlicing:
 
     def extract_slices(self, volume: np.ndarray, n_comp: int = 3) -> np.ndarray:
         scores = []
+
         for image_slice in volume:
             scores.append(self.score(image_slice))
 

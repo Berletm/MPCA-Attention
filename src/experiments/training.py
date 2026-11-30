@@ -10,6 +10,7 @@ from src.models.losses import FocalLoss
 class TrainingBatchSampler(BatchSampler):
     def __iter__(self):
         pending = None
+
         for batch in super().__iter__():
             if pending is not None:
                 if len(batch) == 1:
@@ -22,7 +23,11 @@ class TrainingBatchSampler(BatchSampler):
 
     def __len__(self):
         count = super().__len__()
-        if len(self.sampler) > self.batch_size and len(self.sampler) % self.batch_size == 1:
+
+        if (
+            len(self.sampler) > self.batch_size
+            and len(self.sampler) % self.batch_size == 1
+        ):
             return count - 1
         return count
 
@@ -43,58 +48,101 @@ def fit(
 ):
     from src.models import architectures as models
 
-    torch.manual_seed(cfg.seed)
-    np.random.seed(cfg.seed)
+    training_seed = int(cfg.get('training_seed', cfg.seed))
+    torch.manual_seed(training_seed)
+    np.random.seed(training_seed)
 
     device = torch.device(cfg.device)
     model_params = {**params, 'device': cfg.device}
+
     if model is None:
         model = getattr(models, cfg.experiment.model)(**model_params)
 
     backbones = [
         getattr(model, name)
+
         for name in ('model_ax', 'model_front', 'model_sag')
+
         if hasattr(model, name)
     ]
-    holdout = cfg.get('mode') in {'holdout', 'memorize', 'fold_check', 'diagnostics'}
+    holdout = cfg.get('mode') in {'holdout', 'diagnostics'}
     finetune_backbone = holdout and cfg.holdout.get('finetune_backbone', False)
     frozen_backbones = holdout and not finetune_backbone
+    weight_decay = float(cfg.get('optimizer', {}).get('weight_decay', 1e-4))
+
     if frozen_backbones:
         for backbone in backbones:
             backbone.requires_grad_(False)
         optimizer = torch.optim.AdamW(
             [parameter for parameter in model.parameters() if parameter.requires_grad],
             lr=lr,
-            weight_decay=1e-4,
+            weight_decay=weight_decay,
         )
     else:
-        backbone_ids = {id(parameter) for backbone in backbones for parameter in backbone.parameters()}
+        backbone_ids = {
+            id(parameter)
+
+            for backbone in backbones
+
+            for parameter in backbone.parameters()
+        }
         optimizer = torch.optim.AdamW(
             [
-                {'params': [p for p in model.parameters() if p.requires_grad and id(p) not in backbone_ids]},
-                {'params': [p for p in model.parameters() if p.requires_grad and id(p) in backbone_ids],
-                 'lr': float(cfg.holdout.backbone_learning_rate) if finetune_backbone else 1e-6},
+                {
+                    'params': [
+                        parameter for parameter in model.parameters()
+
+                        if parameter.requires_grad and id(parameter) not in backbone_ids
+                    ],
+                },
+                {
+                    'params': [
+                        parameter for parameter in model.parameters()
+
+                        if parameter.requires_grad and id(parameter) in backbone_ids
+                    ],
+                    'lr': (
+                        float(cfg.holdout.backbone_learning_rate)
+
+                        if finetune_backbone else 1e-6
+                    ),
+                },
             ],
             lr=lr,
-            weight_decay=1e-4,
+            weight_decay=weight_decay,
         )
 
     counts = np.bincount(train.labels, minlength=label_count)
+
     if (counts == 0).any():
         raise ValueError('Training partition is missing a class')
 
+    class_weights = (
+        None
+
+        if holdout and not cfg.holdout.get('class_weights', False)
+        else torch.tensor(
+            1 / counts,
+            dtype=torch.float32,
+            device=device,
+        )
+    )
     criterion = FocalLoss(
         cfg.loss.gamma,
-        None if holdout and not cfg.holdout.get('class_weights', False) else torch.tensor(
-            1 / counts, dtype=torch.float32, device=device,
-        ),
+        class_weights,
         cfg.loss.smoothing,
     )
 
-    generator = torch.Generator().manual_seed(cfg.seed)
+    generator = torch.Generator().manual_seed(training_seed)
     batch_size = int(cfg.cv.batch_size)
-    if cfg.experiment.params.get('head_batch_norm', False) and (len(train) < 2 or batch_size < 2):
-        raise ValueError('Batch normalization requires at least two training samples per batch')
+
+    if (
+        cfg.experiment.params.get('head_batch_norm', False)
+        and (len(train) < 2 or batch_size < 2)
+    ):
+        raise ValueError(
+            'Batch normalization requires at least two training samples per batch'
+        )
     sampler = RandomSampler(train, generator=generator)
     sampler_type = (
         TrainingBatchSampler if cfg.experiment.params.get('head_batch_norm', False)
@@ -104,6 +152,7 @@ def fit(
     loader = DataLoader(train, batch_sampler=batches)
     accumulation_steps = int(cfg.cv.get('accumulation_steps', 1))
     max_grad_norm = cfg.cv.get('max_grad_norm', 1.0)
+
     if max_grad_norm is not None:
         max_grad_norm = float(max_grad_norm)
 
@@ -117,9 +166,11 @@ def fit(
 
     for epoch in range(1, epochs + 1):
         model.train()
+
         if holdout:
             for backbone in backbones:
                 backbone.eval()
+
                 if finetune_backbone:
                     for layer in cfg.model.trainable_layers:
                         backbone.get_submodule(layer).train()
@@ -148,7 +199,9 @@ def fit(
             (loss * batch_count).backward()
             total_loss += loss.item() * batch_count
             total_examples += batch_count
-            correct_predictions += (output.detach().argmax(dim=1) == targets).sum().item()
+            correct_predictions += (
+                (output.detach().argmax(dim=1) == targets).sum().item()
+            )
             train_targets.extend(targets.detach().cpu().tolist())
             train_predictions.extend(output.detach().argmax(dim=1).cpu().tolist())
             accumulated_examples += batch_count
@@ -168,16 +221,23 @@ def fit(
 
             head_gradients = [
                 parameter.grad.detach().norm()
+
                 for parameter in model.clf_head.parameters()
+
                 if parameter.grad is not None
             ]
             head_norm = (
                 torch.linalg.vector_norm(torch.stack(head_gradients)).item()
+
                 if head_gradients else 0.0
             )
 
             global_norm = torch.nn.utils.clip_grad_norm_(
-                [parameter for parameter in model.parameters() if parameter.requires_grad],
+                [
+                    parameter for parameter in model.parameters()
+
+                    if parameter.requires_grad
+                ],
                 max_grad_norm if max_grad_norm is not None else float('inf'),
                 error_if_nonfinite=True,
             )
@@ -194,7 +254,11 @@ def fit(
             'epoch': epoch,
             'train_loss': total_loss / total_examples,
             'train_accuracy': correct_predictions / total_examples,
-            'train_f1': oof_metrics(train_targets, train_predictions, list(range(label_count)))['macro_f1'],
+            'train_f1': oof_metrics(
+                train_targets,
+                train_predictions,
+                list(range(label_count)),
+            )['macro_f1'],
             'gradient_norm': float(np.mean(gradient_norms)),
             'gradient_norm_max': float(np.max(gradient_norms)),
             'head_gradient_norm': float(np.mean(head_gradient_norms)),
@@ -204,19 +268,45 @@ def fit(
         if valid is not None:
             validation = evaluate(model, valid, cfg, criterion, label_count)
             confusion = validation.pop('confusion_matrix')
+
             if log_context:
                 mlflow.log_dict(
                     {'matrix': confusion, 'rows': 'true', 'columns': 'predicted'},
                     f'confusion_matrices/{log_context}/epoch_{epoch:03d}.json',
                 )
-            score = validation['val_balanced_accuracy'] if cfg.get('mode') == 'holdout' else validation['val_f1']
+            selection_metric = (
+                cfg.holdout.get('selection_metric', 'balanced_accuracy')
+
+                if cfg.get('mode') == 'holdout' else 'macro_f1'
+            )
+            score_key = {
+                'macro_f1': 'val_f1',
+                'balanced_accuracy': 'val_balanced_accuracy',
+            }.get(selection_metric)
+
+            if score_key is None:
+                raise ValueError(
+                    'selection_metric must be macro_f1 or balanced_accuracy'
+                )
+            score = validation[score_key]
             epoch_metrics.update(validation)
 
             if score > best_score:
                 best_score, best_epoch = score, epoch
+
                 if checkpoint_path is not None:
-                    torch.save({'model': model.state_dict(), 'epoch': epoch,
-                                'val_macro_f1': score}, checkpoint_path)
+                    checkpoint_metric = (
+                        'val_balanced_accuracy' if score_key == 'val_balanced_accuracy'
+                        else 'val_macro_f1'
+                    )
+                    torch.save(
+                        {
+                            'model': model.state_dict(),
+                            'epoch': epoch,
+                            checkpoint_metric: score,
+                        },
+                        checkpoint_path,
+                    )
 
         for group_index, group in enumerate(optimizer.param_groups):
             epoch_metrics[f'lr_group_{group_index}'] = float(group['lr'])
@@ -275,7 +365,11 @@ def evaluate(model, dataset, cfg, criterion, label_count):
         'val_loss': loss_sum / example_count,
         'val_accuracy': metrics['accuracy'],
         'val_f1': metrics['macro_f1'],
-        'val_balanced_accuracy': float(np.mean([metrics['per_class'][str(label)]['recall'] for label in range(label_count)])),
+        'val_balanced_accuracy': float(np.mean([
+            metrics['per_class'][str(label)]['recall']
+
+            for label in range(label_count)
+        ])),
         'confusion_matrix': metrics['confusion_matrix'],
     }
 
@@ -285,7 +379,13 @@ def predict(model, dataset, cfg):
     probabilities = []
 
     with torch.no_grad():
-        for inputs, _ in DataLoader(dataset, batch_size=cfg.cv.batch_size, shuffle=False):
+        loader = DataLoader(
+            dataset,
+            batch_size=cfg.cv.batch_size,
+            shuffle=False,
+        )
+
+        for inputs, _ in loader:
             probabilities.extend(
                 torch.softmax(
                     model(*[x.to(cfg.device) for x in inputs]),
